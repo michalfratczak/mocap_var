@@ -1,0 +1,86 @@
+solid box
+  facet normal 1 0 0
+    outer loop
+      vertex 340 -60 15
+      vertex 340 140 15
+      vertex 340 140 265
+    endloop
+  endfacet
+  facet normal 1 0 0
+    outer loop
+      vertex 340 -60 15
+      vertex 340 140 265
+      vertex 340 -60 265
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex 40 -60 15
+      vertex 40 -60 265
+      vertex 40 140 265
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex 40 -60 15
+      vertex 40 140 265
+      vertex 40 140 15
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex 40 140 15
+      vertex 40 140 265
+      vertex 340 140 265
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex 40 140 15
+      vertex 340 140 265
+      vertex 340 140 15
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex 40 -60 15
+      vertex 340 -60 15
+      vertex 340 -60 265
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex 40 -60 15
+      vertex 340 -60 265
+      vertex 40 -60 265
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex 40 -60 265
+      vertex 340 -60 265
+      vertex 340 140 265
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex 40 -60 265
+      vertex 340 140 265
+      vertex 40 140 265
+    endloop
+  endfacet
+  facet normal 0 0 -1
+    outer loop
+      vertex 40 -60 15
+      vertex 40 140 15
+      vertex 340 140 15
+    endloop
+  endfacet
+  facet normal 0 0 -1
+    outer loop
+      vertex 40 -60 15
+      vertex 340 140 15
+      vertex 340 -60 15
+    endloop
+  endfacet
+endsolid box
