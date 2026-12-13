@@ -133,8 +133,25 @@ test/         golden joint positions from the original CMU ASF/AMC files,
               10 cm cube, bottle, 40×30×30 box, 60 cm vase, 70×5×40 tray, ball);
               fixtures/meshes has a test box per format
 scripts/make-test-meshes.mjs   regenerates those test boxes
+scripts/asfamc2bvh.py          converts CMU (Acclaim ASF/AMC) motions to BVH
 ```
 
 The golden data in `test/golden/` was computed from CMU's original ASF/AMC
 files, independently of the BVH, so the forward kinematics is checked against
 the source motion (to 0.001 cm).
+
+## CMU motions
+
+The BVH files in `test/fixtures/` and `public/samples/` were converted from the
+[CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/) (subject 69
+trial 70, subject 115 trial 1) with `scripts/asfamc2bvh.py`. It is plain
+Python 3 with no dependencies:
+
+```
+python scripts/asfamc2bvh.py 69.asf 69_70.amc 69_70.bvh
+```
+
+Output is in centimetres at 120 fps, Y up (`--units m|in|asf`, `--fps 60` for
+the few CMU trials captured at 60 fps). The BVH rest pose is the ASF rest pose
+with every joint frame aligned to the world axes, and the rotation channels are
+Z Y X, unwrapped so they don't jump at ±180°.
