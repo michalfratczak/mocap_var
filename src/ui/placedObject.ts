@@ -27,6 +27,10 @@ export interface ObjectSettings {
   keepUpright: boolean;
   /** Move the actor's hands onto the grasp points (arm IK). */
   moveArms: boolean;
+  /** Squat and bend the body so the hands reach. */
+  fitBody: boolean;
+  /** Two-hand grasps: both hands hold whenever the holding hand does. */
+  bothHands: boolean;
 }
 
 export interface LoadedObject {

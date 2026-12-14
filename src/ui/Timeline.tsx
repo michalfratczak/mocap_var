@@ -29,6 +29,8 @@ interface Props {
   analysis: ClipAnalysis | null;
   annotations: Annotations | null;
   cleanup: CleanupMark[];
+  /** Contact stretches the tool adds (not editable), drawn outlined. */
+  added?: Partial<Record<ContactTrack, Interval[]>>;
   selection: Selection | null;
   onSelect: (s: Selection | null) => void;
   /** A drag edit starts (snapshot for undo), continues, and ends. */
@@ -207,6 +209,19 @@ export function Timeline(props: Props) {
           for (let k = 1; k < ann.phases.length; k++) ctx.fillRect(Math.round(x(ann.phases[k].start - 0.5)) - 1, y + 1, 2, ROW_H - 2);
         } else if (row.kind === "contact") {
           const t = TRACKS.find((tt) => tt.id === row.track)!;
+          for (const iv of latest.current.added?.[row.track] ?? []) {
+            const xs = x(iv.start - 0.5), xe = x(iv.end + 0.5);
+            ctx.fillStyle = SIDE_COLORS[t.side];
+            ctx.globalAlpha = 0.22;
+            roundRect(ctx, xs, y + 4, Math.max(2, xe - xs), ROW_H - 8, 3);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = SIDE_COLORS[t.side];
+            ctx.setLineDash([4, 3]);
+            roundRect(ctx, xs + 0.5, y + 4.5, Math.max(2, xe - xs) - 1, ROW_H - 9, 3);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
           ann.contacts[row.track].forEach((iv, k) => {
             const xs = x(iv.start - 0.5), xe = x(iv.end + 0.5);
             ctx.globalAlpha = t.hand ? 1 : 0.55;
@@ -259,7 +274,7 @@ export function Timeline(props: Props) {
   }, [props.player]);
 
   // Redraw when anything else shown changes.
-  useEffect(() => redraw.current(), [props.annotations, props.analysis, props.cleanup, props.selection]);
+  useEffect(() => redraw.current(), [props.annotations, props.analysis, props.cleanup, props.added, props.selection]);
 
   const local = (e: PointerEvent | MouseEvent) => {
     const r = canvas.current!.getBoundingClientRect();

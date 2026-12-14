@@ -5,9 +5,11 @@ import {
   type Annotations, type ContactTrack,
 } from "../core/annotations";
 import { parseBvh, scaleClip, type BvhClip } from "../core/bvh";
-import { adaptArms, findArm, palmFacing } from "../core/armIk";
+import { findArm, palmFacing } from "../core/armIk";
+import { adaptBody, syncHands } from "../core/body";
 import { bodyMotion, handGaps, holdOf, objectTrack } from "../core/carry";
 import { applyCleanup, detectJitter, JITTER } from "../core/cleanup";
+import { groundFeet } from "../core/feet";
 import { planGrasps, withEdits } from "../core/grasp";
 import type { Vec3 } from "../core/math";
 import { guessObjectUnits, guessUpAxis } from "../core/objectUnits";
@@ -67,6 +69,7 @@ export function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [obj, setObj] = useState<ObjectState | null>(null);
   const [view, setView] = useState({ follow: true, ghost: true, markers: true, contacts: true });
+  const [feetOnFloor, setFeetOnFloor] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -233,7 +236,7 @@ export function App() {
     viewport.current?.setObject(placed);
     setObj({
       placed,
-      settings: { unit: guess.unit, upAxis: guessUpAxis(loaded.format), scale: 1, yawDeg: 0, graspMode: "auto", keepUpright: true, moveArms: true },
+      settings: { unit: guess.unit, upAxis: guessUpAxis(loaded.format), scale: 1, yawDeg: 0, graspMode: "auto", keepUpright: true, moveArms: true, fitBody: true, bothHands: true },
       unitNote: guess.reason,
       edits: {},
     });
@@ -340,12 +343,18 @@ export function App() {
   const preferred: Hand | null = a?.pickup?.hand ?? null;
   const held = ann && a ? holdOf(ann.present, preferred) : null;
   const holder: Hand = held?.holder ?? preferred ?? "right";
-  const body = useMemo(() => (clip && a ? bodyMotion(clip, a) : null), [clip, a]);
+  // Planted feet on the floor and held still (the motion everything below starts from).
+  const ground = useMemo(
+    () => (clip && a && ann && feetOnFloor ? groundFeet(clip, a, ann.present) : null),
+    [clip, a, ann?.present, feetOnFloor],
+  );
+  const base = ground?.clip ?? clip;
+  const body = useMemo(() => (base && a ? bodyMotion(base, a) : null), [base, a]);
   // Which way the holding palm faces when it grabs: one hand grasps the object there.
   const grabFrame = held?.hold.start ?? -1;
   const palmAtGrab = useMemo(
-    () => (clip && a && body && grabFrame >= 0 ? palmFacing(clip, findArm(clip, a.rig, holder), grabFrame, body.yaw[grabFrame]) : null),
-    [clip, a, body, holder, grabFrame],
+    () => (base && a && body && grabFrame >= 0 ? palmFacing(base, findArm(base, a.rig, holder), grabFrame, body.yaw[grabFrame]) : null),
+    [base, a, body, holder, grabFrame],
   );
   const plan = useMemo(
     () => (obj && settings && size
@@ -360,17 +369,30 @@ export function App() {
     [body, ann?.present, plan, size, settings?.yawDeg, settings?.keepUpright],
   );
   const gaps = useMemo(() => (body && track && plan && ann ? handGaps(body, track, plan, ann.present) : []), [body, track, plan, ann?.present]);
-  // The actor's arms moved onto the grasp points (or the motion as it is).
-  const arms = useMemo(
-    () => (clip && a && ann && track && plan && size && obj && settings?.moveArms
-      ? adaptArms(clip, a.rig, { track, plan, ann: ann.present, surface: obj.placed.surface, size, floorY: a.floorY })
+  // Two-hand grasps: both hands hold for as long as the holding hand does.
+  const sync = useMemo(
+    () => (ann && plan && settings?.bothHands ? syncHands(ann.present, plan, holder) : null),
+    [ann?.present, plan, holder, settings?.bothHands],
+  );
+  // The actor's body fitted and arms moved onto the grasp points (or the motion as it is).
+  const adapted = useMemo(
+    () => (base && a && ann && body && track && plan && size && obj && settings?.moveArms
+      ? adaptBody(base, a.rig, {
+        track, plan, ann: sync?.ann ?? ann.present, surface: obj.placed.surface, size, floorY: a.floorY,
+        yaw: body.yaw, fit: settings.fitBody, avoid: true,
+      })
       : null),
-    [clip, a, ann?.present, track, plan, size, obj?.placed, settings?.moveArms],
+    [base, a, ann?.present, body, track, plan, size, obj?.placed, settings?.moveArms, settings?.fitBody, sync],
   );
   useEffect(() => {
-    if (clip) viewport.current?.replaceMotion(arms?.clip ?? clip);
-  }, [arms, clip]);
-  useEffect(() => viewport.current?.setObjectTrack(track), [track]);
+    if (base) viewport.current?.replaceMotion(adapted?.arms.clip ?? base);
+  }, [adapted, base]);
+  const added = useMemo(
+    () => (sync && adapted ? { leftHand: sync.added.left, rightHand: sync.added.right } : undefined),
+    [sync, adapted],
+  );
+  const shownTrack = adapted?.track ?? track;
+  useEffect(() => viewport.current?.setObjectTrack(shownTrack), [shownTrack]);
   useEffect(() => viewport.current?.setGrasps(plan?.grasps ?? []), [plan]);
   const floats = useMemo(
     () => (clip && a && ann && tr ? footFloat(clip, a, ann.present, tr) : []),
@@ -455,7 +477,11 @@ export function App() {
             size={size}
             plan={plan}
             gaps={gaps}
-            arms={arms?.hands ?? null}
+            arms={adapted?.arms.hands ?? null}
+            body={adapted?.fit?.report ?? null}
+            bodyInside={adapted?.bodyInside ?? null}
+            moved={adapted?.moved ?? null}
+            added={sync?.added ?? null}
             hold={track?.hold ?? null}
             holder={track?.holder ?? null}
             frameTime={motion?.original.frameTime ?? 1 / 120}
@@ -471,7 +497,7 @@ export function App() {
               annotations={ann.present}
               frameTime={motion.original.frameTime}
               selection={sel}
-              floats={floats}
+              floats={feetOnFloor ? [] : floats}
               canUndo={ann.past.length > 0}
               canRedo={ann.future.length > 0}
               edited={ann.present !== ann.detected}
@@ -490,6 +516,9 @@ export function App() {
               cleanup={cleanup}
               joints={motion.original.joints}
               frameTime={motion.original.frameTime}
+              ground={ground}
+              feetOnFloor={feetOnFloor}
+              onFeetOnFloor={setFeetOnFloor}
               onToggle={toggleCleanup}
               onThreshold={(deg) => changeCleanup((c, original) => makeCleanup(original, deg, c))}
               onSeek={(f) => player.seek(f)}
@@ -513,6 +542,7 @@ export function App() {
           analysis={a ?? null}
           annotations={ann?.present ?? null}
           cleanup={cleanupMarks}
+          added={added}
           selection={sel}
           onSelect={setSelection}
           onAdd={addAt}

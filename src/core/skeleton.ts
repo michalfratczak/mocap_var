@@ -69,6 +69,35 @@ export function computePose(clip: BvhClip, frame: number, out: Pose = createPose
   return out;
 }
 
+/**
+ * Every frame's world pose, computed once. Solvers that read the same motion
+ * several times share it instead of recomputing each frame.
+ */
+export interface PoseCache {
+  clip: BvhClip;
+  pos: Float64Array;
+  rot: Float64Array;
+  end: Float64Array;
+}
+
+export function poseCache(clip: BvhClip): PoseCache {
+  const J = clip.joints.length, n = clip.frameCount;
+  const c: PoseCache = { clip, pos: new Float64Array(n * J * 3), rot: new Float64Array(n * J * 4), end: new Float64Array(n * J * 3).fill(NaN) };
+  for (let f = 0; f < n; f++) computePose(clip, f, cachedPose(c, f));
+  return c;
+}
+
+/** Frame f of a cache, as a pose (views into the cache: read it, do not write it). */
+export function cachedPose(c: PoseCache, f: number): Pose {
+  const J = c.clip.joints.length;
+  f = Math.max(0, Math.min(c.clip.frameCount - 1, Math.round(f)));
+  return {
+    pos: c.pos.subarray(f * J * 3, (f + 1) * J * 3),
+    rot: c.rot.subarray(f * J * 4, (f + 1) * J * 4),
+    end: c.end.subarray(f * J * 3, (f + 1) * J * 3),
+  };
+}
+
 /** Joint and End Site positions for every frame (frame-major, 3 values per joint). */
 export interface Trajectories {
   joints: number;

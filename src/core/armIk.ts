@@ -38,13 +38,23 @@ import { CARRY, objectToWorld, type ObjectTrack } from "./carry";
 import { localRotations, rotationOrder } from "./cleanup";
 import { quatToEulerNear, type AxisOrder } from "./euler";
 import { GRASP, palmTarget, type GraspPlan } from "./grasp";
-import { qMul, qRotate, type Vec3 } from "./math";
+import type { Vec3 } from "./math";
 import type { PointRef, Rig } from "./rig";
-import { computePose, createPose, type Pose } from "./skeleton";
+import { cachedPose, computePose, createPose, type Pose, type PoseCache } from "./skeleton";
 import type { Surface } from "./surface";
+import {
+  RAD, add, angle, at, axisAngle, clamp, cross, dot, fromTo, len, lerp3, mul, nlerp, norm, perp, q4, qinv, qmul, rot,
+  signedAngle, smoothstep, sub, v3, type Q,
+} from "./vec";
 
 export const ARM_IK = {
   blendSeconds: 0.3,
+  /**
+   * Letting go, the hand stays on the grasp point by the contact weight to
+   * this power (weight 1 to 0 over the blend), so it leaves at the object's
+   * speed and is back on the captured path soon after.
+   */
+  releasePower: 6,
   elbowMaxFlexDeg: 150,
   /** The elbow never straightens beyond this (a locked straight arm has no stable solution). */
   elbowMinFlexDeg: 1,
@@ -60,71 +70,6 @@ export const ARM_IK = {
   /** Passes when tilting the palm to keep the wrist within its limit. */
   iterations: 4,
 };
-
-const RAD = Math.PI / 180;
-type Q = [number, number, number, number];
-
-// ---------- small vector and quaternion helpers ----------
-
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: Vec3): Vec3 => {
-  const l = len(a);
-  return l > 0 ? mul(a, 1 / l) : [0, 0, 0];
-};
-/** The part of `v` perpendicular to the unit vector `axis`. */
-const perp = (v: Vec3, axis: Vec3): Vec3 => sub(v, mul(axis, dot(v, axis)));
-const angle = (a: Vec3, b: Vec3) => Math.atan2(len(cross(a, b)), dot(a, b));
-/** Angle from `a` to `b` about `axis`, signed (right hand rule). */
-const signedAngle = (a: Vec3, b: Vec3, axis: Vec3) => Math.atan2(dot(axis, cross(a, b)), dot(a, b));
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const lerp3 = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-
-const qmul = (a: ArrayLike<number>, b: ArrayLike<number>): Q => {
-  const o: Q = [0, 0, 0, 1];
-  qMul(a, 0, b, 0, o, 0);
-  return o;
-};
-const qinv = (q: ArrayLike<number>): Q => [-q[0], -q[1], -q[2], q[3]];
-const rot = (q: ArrayLike<number>, v: Vec3): Vec3 => {
-  const o: Vec3 = [0, 0, 0];
-  qRotate(q, 0, v[0], v[1], v[2], o, 0);
-  return o;
-};
-const axisAngle = (axis: Vec3, a: number): Q => {
-  const s = Math.sin(a / 2);
-  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)];
-};
-/** Smallest rotation taking unit vector `a` to unit vector `b`. */
-function fromTo(a: Vec3, b: Vec3): Q {
-  const d = dot(a, b);
-  if (d < -0.999999) {
-    const side = Math.abs(a[0]) < 0.9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0]);
-    return axisAngle(norm(side), Math.PI);
-  }
-  const c = cross(a, b);
-  const q: Q = [c[0], c[1], c[2], 1 + d];
-  const l = Math.hypot(...q);
-  return q.map((x) => x / l) as Q;
-}
-function nlerp(a: ArrayLike<number>, b: ArrayLike<number>, t: number): Q {
-  const s = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1;
-  const q = [0, 1, 2, 3].map((i) => (1 - t) * a[i] + t * s * b[i]) as Q;
-  const l = Math.hypot(...q);
-  return q.map((x) => x / l) as Q;
-}
-const smoothstep = (t: number) => {
-  const x = clamp(t, 0, 1);
-  return x * x * (3 - 2 * x);
-};
-
-const v3 = (a: ArrayLike<number>, j: number): Vec3 => [a[j * 3], a[j * 3 + 1], a[j * 3 + 2]];
-const q4 = (a: ArrayLike<number>, j: number): Q => [a[j * 4], a[j * 4 + 1], a[j * 4 + 2], a[j * 4 + 3]];
-const at = (pose: Pose, r: PointRef): Vec3 => v3(r.end ? pose.end : pose.pos, r.joint);
 
 // ---------- finding the arm ----------
 
@@ -186,8 +131,11 @@ function thumbOf(clip: BvhClip, wrist: number): PointRef | null {
   return best;
 }
 
-/** The elbow's hinge axis in the shoulder joint's frame, averaged over frames where the elbow is clearly bent. */
-function hingeAxis(clip: BvhClip, elbow: number, wrist: number, opts = ARM_IK): Vec3 {
+/**
+ * A limb's hinge axis (elbow, knee) in the frame of the joint above it,
+ * averaged over frames where the hinge is clearly bent.
+ */
+export function hingeAxis(clip: BvhClip, elbow: number, wrist: number, opts = ARM_IK): Vec3 {
   const u = clip.joints[elbow].offset, w = clip.joints[wrist].offset;
   const lE = localRotations(clip, elbow);
   let sum: Vec3 = [0, 0, 0];
@@ -201,19 +149,30 @@ function hingeAxis(clip: BvhClip, elbow: number, wrist: number, opts = ARM_IK): 
   return len(guess) > 1e-6 ? norm(guess) : [1, 0, 0];
 }
 
+/**
+ * The three joints of a limb above `from` (a hand or foot joint): the first
+ * joint whose own bone and whose parent's bone are both longer than
+ * `minSegmentCm` is the wrist (ankle), its parent the elbow (knee), and that
+ * one's parent the shoulder (hip).
+ */
+export function limbChain(clip: BvhClip, from: number, minSegmentCm = ARM_IK.minSegmentCm): { shoulder: number; elbow: number; wrist: number } | null {
+  const J = clip.joints;
+  const L = (j: number) => len(J[j].offset);
+  for (let w = from; w > 0; w = J[w].parent) {
+    const e = J[w].parent, s = e > 0 ? J[e].parent : -1;
+    if (s < 0) break;
+    if (L(w) > minSegmentCm && L(e) > minSegmentCm) return { shoulder: s, elbow: e, wrist: w };
+  }
+  return null;
+}
+
 /** Shoulder, elbow and wrist joints of one arm, and the hand's shape, or null if the rig does not have them. */
 export function findArm(clip: BvhClip, rig: Rig, hand: Hand, opts = ARM_IK): Arm | null {
   const handJoint = hand === "left" ? rig.leftHand : rig.rightHand;
   const tip = hand === "left" ? rig.leftTip : rig.rightTip;
   if (handJoint < 0 || !tip) return null;
   const J = clip.joints;
-  const L = (j: number) => len(J[j].offset);
-  let chain: { shoulder: number; elbow: number; wrist: number } | null = null;
-  for (let w = handJoint; w > 0 && !chain; w = J[w].parent) {
-    const e = J[w].parent, s = e > 0 ? J[e].parent : -1;
-    if (s < 0) break;
-    if (L(w) > opts.minSegmentCm && L(e) > opts.minSegmentCm) chain = { shoulder: s, elbow: e, wrist: w };
-  }
+  const chain = limbChain(clip, handJoint, opts.minSegmentCm);
   if (!chain) return null;
   const shoulder = rotationOrder(clip, chain.shoulder), elbow = rotationOrder(clip, chain.elbow), wrist = rotationOrder(clip, chain.wrist);
   if (!shoulder || !elbow || !wrist) return null;
@@ -308,7 +267,8 @@ function forearmTurn(arm: Arm, RS: Q, E: Vec3, W: Vec3, RW: Q): number {
   return arm.hand === "right" ? -r : r;
 }
 
-function writeRotation(data: Float64Array, clip: BvhClip, f: number, joint: number, o: { order: AxisOrder; channels: number[] }, q: Q) {
+/** Write a joint's local rotation into a frame's channels, as the Euler angles nearest the clip's own. */
+export function writeRotation(data: Float64Array, clip: BvhClip, f: number, joint: number, o: { order: AxisOrder; channels: number[] }, q: Q) {
   const row = f * clip.channelCount + clip.joints[joint].channelOffset;
   const ref = o.channels.map((c) => clip.data[row + c]);
   const angles = quatToEulerNear(q, o.order, ref);
@@ -325,6 +285,8 @@ export interface ArmSetup {
   /** Object bounding box (width, height, depth), bottom centre at the origin. */
   size: Vec3;
   floorY: number;
+  /** Move each hand this far (cm) out along its grasp's surface normal in each frame, to keep it out of the object. */
+  push?: Partial<Record<Hand, Float64Array>>;
 }
 
 /** The largest value of something and the frame it happens in (-1: never measured). */
@@ -379,6 +341,9 @@ export interface ArmResult {
   hands: HandReport[];
   /** How much the IK moves each hand in each frame, 0 to 1. */
   weight: Record<Hand, Float64Array>;
+  /** Per frame: how far each hand's target is beyond reach, and how deep the hand or forearm is inside the object while not holding it, cm. */
+  short: Record<Hand, Float64Array>;
+  pierce: Record<Hand, Float64Array>;
 }
 
 /**
@@ -420,8 +385,9 @@ const bump = (e: Extreme, v: number, f: number) => {
 };
 
 /** A copy of the clip with the holding hands moved onto their grasp points, and how well that worked. */
-export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_IK): ArmResult {
+export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_IK, poses?: PoseCache): ArmResult {
   const { track, plan, ann, surface, size, floorY } = setup;
+  const posed = poses && poses.clip === clip ? poses : null;
   const n = clip.frameCount;
   const blend = Math.max(1, Math.round(opts.blendSeconds / clip.frameTime));
   const data = new Float64Array(clip.data);
@@ -443,11 +409,14 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
       belowFloor: extreme(), elbow: extreme(), wristBend: extreme(), forearmTurn: extreme(), limitFrames: 0,
       limitFirst: { ...extreme(), joint: null }, moved: extreme(),
     };
-    return { hand, grasp, arm, handJoint, tip, ivs, weight, anchor, report, slipStart: null as Vec3 | null, slipIv: -1, prevSpin: 0 };
+    return {
+      hand, grasp, arm, handJoint, tip, ivs, weight, anchor, report, slipStart: null as Vec3 | null, slipIv: -1, prevSpin: 0,
+      push: setup.push?.[hand] ?? null, short: new Float64Array(n), pierce: new Float64Array(n),
+    };
   };
   const H = hands.map(setupHand);
 
-  const inPose = createPose(clip), outPose = createPose(clip), refPose = createPose(clip);
+  const inBuf = createPose(clip), outPose = createPose(clip), refPose = createPose(clip);
   const palmOf = (pose: Pose, h: (typeof H)[number]): Vec3 | null => {
     if (h.handJoint < 0 || !h.tip) return null;
     const w = v3(pose.pos, h.handJoint);
@@ -459,8 +428,8 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
     const key = `${h.hand}:${f}`;
     let r = anchors.get(key);
     if (!r) {
-      computePose(clip, f, refPose);
-      r = { palm: palmOf(refPose, h)!, rw: q4(refPose.rot, h.arm!.wrist) };
+      const ref = posed ? cachedPose(posed, f) : computePose(clip, f, refPose);
+      r = { palm: palmOf(ref, h)!, rw: q4(ref.rot, h.arm!.wrist) };
       anchors.set(key, r);
     }
     return r;
@@ -470,15 +439,15 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
   const centre: Vec3 = [0, h0 / 2, 0];
 
   for (let f = 0; f < n; f++) {
-    computePose(clip, f, inPose);
+    const inPose = posed ? cachedPose(posed, f) : computePose(clip, f, inBuf);
     const qObj = q4(track.rot, f), pObj = v3(track.pos, f);
     const toLocal = (p: Vec3) => rot(qinv(qObj), sub(p, pObj));
     let changed = false;
     const solved: Partial<Record<Hand, { origBend: number; origFlex: number; origTurn: number; short: number }>> = {};
 
     for (const h of H) {
-      const w = h.weight[f];
-      if (w <= 0 || !h.arm || !h.grasp) {
+      const w = h.weight[f], pushed = h.push?.[f] ?? 0;
+      if ((w <= 0 && pushed <= 0) || !h.arm || !h.grasp) {
         h.prevSpin = 0;
         continue;
       }
@@ -491,13 +460,23 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
       // Where the palm sits on the hand as the fingers straighten.
       const palmLocal = lerp3(rot(qinv(RW), sub(P0, W)), arm.palmRest, w);
       // The move the hand needs where it touches the object (at the nearest contact frame).
-      const fa = h.anchor[f];
-      const ref = fa === f ? { palm: P0, rw: RW } : anchorPose(h, fa);
-      const T = objectToWorld(track, fa, palmTarget(h.grasp));
-      const into = mul(rot(q4(track.rot, fa), h.grasp.normal), -1);
-      const Pd = add(P0, mul(sub(T, ref.palm), w));
+      let Pd = P0;
       let Rd: Q = RW;
-      if (arm.palmNormal) Rd = nlerp(RW, qmul(fromTo(rot(ref.rw, arm.palmNormal), into), RW), w);
+      if (w > 0) {
+        // The hand keeps the captured motion, moved by what it needs where it
+        // touches the object (the nearest contact frame).
+        const fa = h.anchor[f];
+        const ref = fa === f ? { palm: P0, rw: RW } : anchorPose(h, fa);
+        const into = mul(rot(q4(track.rot, fa), h.grasp.normal), -1);
+        const T = objectToWorld(track, fa < f ? f : fa, palmTarget(h.grasp));
+        Pd = add(P0, mul(sub(T, ref.palm), w));
+        // Letting go: on the grasp point at first, then quickly back on the
+        // captured path, so the hand leaves at the object's speed.
+        if (fa < f) Pd = sub(Pd, mul(sub(P0, ref.palm), w ** opts.releasePower));
+        if (arm.palmNormal) Rd = nlerp(RW, qmul(fromTo(rot(ref.rw, arm.palmNormal), into), RW), w);
+      }
+      // Out of the object along the grasp's normal.
+      if (pushed > 0) Pd = add(Pd, mul(rot(qObj, h.grasp.normal), pushed));
 
       const n = rot(RS, arm.hinge);
       const origBend = arm.palmNormal ? angle(sub(W, E), rot(RW, arm.along)) : 0;
@@ -517,12 +496,15 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
           return bendOf(R, solve(R));
         };
         const step = 10 * RAD;
-        let best: number | null = null, bestCost = Infinity, least = 0, leastBend = Infinity;
-        for (let k = -18; k <= 18; k++) {
-          const a = k * step, b = bendAt(a);
+        let best: number | null = null, least = 0, leastBend = Infinity;
+        // Try turns from the cheapest (least turn, nearest the last frame's)
+        // and take the first that works.
+        const cost = (a: number) => Math.abs(a) + Math.abs(a - h.prevSpin);
+        const tries = Array.from({ length: 37 }, (_, i) => (i - 18) * step).sort((p, q) => cost(p) - cost(q));
+        for (const a of tries) {
+          const b = bendAt(a);
           if (b < leastBend) { leastBend = b; least = a; }
-          const cost = Math.abs(a) + Math.abs(a - h.prevSpin);
-          if (b <= bendMax && cost < bestCost) { bestCost = cost; best = a; }
+          if (b <= bendMax) { best = a; break; }
         }
         if (best !== null) {
           // Refine towards no turn.
@@ -575,6 +557,7 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
         origTurn: arm.palmNormal ? Math.abs(forearmTurn(arm, RS, E, W, RW)) : 0,
         short: res.short,
       };
+      h.short[f] = res.short;
       changed = true;
     }
 
@@ -655,6 +638,7 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
         const local = toLocal(p);
         if (!inBox(local) || !surface.inside(local)) continue;
         const depth = surface.closestPoint(local, centre).distance;
+        if (!(holding && h.grasp)) h.pierce[f] = Math.max(h.pierce[f], depth);
         if (depth > target.value || target.frame < 0) {
           target.value = depth;
           target.frame = f;
@@ -667,5 +651,7 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
     clip: out,
     hands: H.map((h) => h.report),
     weight: { left: H[0].weight, right: H[1].weight },
+    short: { left: H[0].short, right: H[1].short },
+    pierce: { left: H[0].pierce, right: H[1].pierce },
   };
 }

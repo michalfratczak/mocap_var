@@ -372,6 +372,25 @@ export function objectTrack(body: BodyMotion, ann: Annotations, preferred: Hand 
   return { pos, rot, holder, hold, grab, liftEnd, placeStart, anchorOffset };
 }
 
+/**
+ * The track with the object moved forward (along the body's facing) by
+ * `push[f]` cm while it is held. Before the grab and after the release it
+ * rests where the push leaves it at those frames.
+ */
+export function shiftTrack(track: ObjectTrack, yaw: Float64Array, push: Float64Array): ObjectTrack {
+  if (!track.hold) return track;
+  const pos = new Float64Array(track.pos);
+  const { start, end } = track.hold;
+  for (let f = 0; f < pos.length / 3; f++) {
+    const g = Math.max(start, Math.min(end, f));
+    if (push[g] === 0) continue;
+    const d = bodyToWorld(yaw[g], [0, 0, push[g]]);
+    pos[f * 3] += d[0];
+    pos[f * 3 + 2] += d[2];
+  }
+  return { ...track, pos };
+}
+
 /** A point given in the object's local frame, in world space at frame f. */
 export function objectToWorld(track: ObjectTrack, f: number, p: Vec3): Vec3 {
   const r = rotate(track.rot.subarray(f * 4, f * 4 + 4), p);

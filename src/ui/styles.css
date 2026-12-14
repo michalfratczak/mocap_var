@@ -152,3 +152,4 @@ table.checks .mark { display: inline-block; width: 12px; font-weight: 700; }
 table.checks tr.ok .mark { color: #15803d; }
 table.checks tr.bad .mark { color: #b91c1c; }
 table.checks tr.bad td:nth-child(2) { color: #b91c1c; }
+.sub-options { margin: 0 0 4px 22px; }

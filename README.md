@@ -4,13 +4,15 @@ A browser tool that takes a BVH motion of a person picking up and setting down
 an object, and adapts it to a new object mesh. Everything runs in the browser;
 uploaded files never leave the machine.
 
-**Status: milestone 4 of 6.** Viewer, playback, BVH core, mesh upload
+**Status: milestone 5 of 6.** Viewer, playback, BVH core, mesh upload
 (milestone 1); phase and contact detection, editable timeline tracks with undo,
 jitter clean-up (milestone 2); grasp points on the object's surface, automatic
 one- or two-hand grasps, grasp editing, and the object moving with the hand
 (milestone 3); arm IK that puts the hands on their grasp points, with joint
-limits and contact checks (milestone 4). The body (legs, spine) is not changed
-yet: reaching further by bending or squatting is milestone 5.
+limits and contact checks (milestone 4); the whole body: planted feet held on
+the floor, squatting and bending forward so the hands reach, both hands holding
+together, and the object and hands kept out of the body (milestone 5).
+Exporting the result (BVH, GLB) is milestone 6.
 
 ## Run
 
@@ -39,6 +41,12 @@ npm run build      # type-check, then static files in dist/
   (in 69_70: the left foot and toe at 7.1–7.6 s). Ticked ones are smoothed; the
   actor shows the cleaned motion and the ghost shows the original. Sensitivity
   sets how large the shaking must be (default 10°).
+- **Feet:** with "Keep planted feet on the floor" (Clean-up, on by default),
+  planted feet rest on the floor and stay still. In 69_70 the captured feet
+  float up to 10 cm and slide 5 cm while planted; after, both are within 1 cm.
+  Where both feet float, the whole body is lowered (in 69_70 up to about 7 cm,
+  during the squats). The table lists floating and sliding as captured and
+  now, against the target (1 cm); click a value to go to its worst frame.
 - Load or drop an object: GLB, glTF, OBJ, STL or PLY. For glTF and OBJ, drop the
   `.bin`, `.mtl` and texture files together with it. Units and up axis are
   guessed (glTF metres, STL millimetres and Z up, others by size) and can be
@@ -70,6 +78,21 @@ npm run build      # type-check, then static files in dist/
   frame. Where a grasp point is beyond the arm's reach the hand stops short, a
   dashed line shows what is left, and the panel says for how long. Off, the
   panel shows how far the captured palms are from their grasp points.
+- **Body:** with "Squat and bend so the hands reach" (on by default), where a
+  grasp point is lower or further than the captured hand went, the actor
+  squats deeper and bends forward, by the least of both, easing in before the
+  grab and out after the release. The feet stay where they are. The panel says
+  how much deeper and further, and checks the feet. A small object (the cube,
+  the bottle) changes nothing.
+- **Both hands:** with two-hand grasps, "Both hands hold the whole time" (on by
+  default) makes the other hand hold for as long as the holding hand does: in
+  69_70 the captured left hand holds only from 4.0 to 6.4 s, the right from 2.9
+  to 7.4 s, which would leave a box held by one side for two seconds. Added
+  stretches show dashed on the timeline.
+- **Clearance:** the object is held further forward where it would be inside
+  the legs or torso (the panel says how much; in 69_70 the sample 30×20×20
+  box about 12 cm), and a hand coming in or leaving is lifted along the grasp's normal
+  where it would pass through the object.
 - Keys: Space play/pause, ←/→ one frame (Shift: 0.1 s), Home/End, Delete,
   Escape (clear selection), Ctrl+Z / Ctrl+Y.
 
@@ -84,7 +107,7 @@ npm run build      # type-check, then static files in dist/
 - **Feet:** planted when the heel, ball or toe tip is still (under 25 cm/s) and
   within 12 cm of its lowest height. The limit is loose because in 69_70 the
   feet float 8–10 cm above the floor during the squats. The panel reports how
-  far planted feet float. Pinning them to the floor is milestone 5.
+  far planted feet float and slide.
 - **Phases** split at the holding hand's contact and where the pelvis is back to
   standing height.
 - **Arm IK**, per frame and per arm, from the captured pose of that frame:
@@ -103,12 +126,35 @@ npm run build      # type-check, then static files in dist/
   normal (the palm stays on the surface) before tilting it; forearm rotation
   at most 90° either way from neutral (palm facing the body's middle). A limit
   the captured motion already exceeds is not held against the IK.
+- **Feet on the floor:** each planted foot's lowest point (heel, ball or toe
+  tip) is moved to where that point rests on the floor and held there, weighted
+  by how fully each point is down, so the foot can still roll onto its toes.
+  Where every planted foot floats, the pelvis is lowered by the least float,
+  smoothed. The hip and knee are then bent to put each ankle there; the foot
+  keeps its captured rotation, and only the root and legs change. The knee
+  bends at most 155° and is never locked straight: within 0.5 cm of the leg's
+  full length the ankle gives a little instead, so the knee does not snap when
+  it bends again.
+- **Squat and lean:** for each frame where a hand holds, the body tries spine
+  bends up to 35° more than captured and, for each, the least squat that
+  brings every holding shoulder within reach of its grasp point (with the
+  elbow still slightly bent). It takes the cheapest (15 cm of squat weighs as
+  much as 20° of bend), as deep as the knees allow; the result eases in
+  and out over about 0.6 s. The lean is spread over the spine joints below the arms. Where the
+  arm IK still falls short, the body is asked for that much more.
+- **Clearance:** the legs (hip to toes) and torso (root to head) are sampled
+  every 3 cm and tested against the mesh. Where they are inside the object,
+  the object's path is moved forward (in the body's facing) by as much as it
+  takes, plus 1 cm, easing in and out over about 0.6 s. Where a hand or forearm passes through
+  the object while reaching or letting go, it is moved out along the grasp's
+  normal (up to three passes), fading out as it closes on the grasp point.
 - **Body facing** (which way the object turns with the body) comes from the
   line between the hips, smoothed.
 
 Thresholds are in `DETECT` (`src/core/annotations.ts`), `JITTER`
 (`src/core/cleanup.ts`), `GRASP` (`src/core/grasp.ts`), `CARRY`
-(`src/core/carry.ts`) and `ARM_IK` (`src/core/armIk.ts`).
+(`src/core/carry.ts`), `ARM_IK` (`src/core/armIk.ts`), `FEET`
+(`src/core/feet.ts`), and `BODY` and `AVOID` (`src/core/body.ts`).
 
 ## Layout
 
@@ -124,13 +170,17 @@ src/core/     no browser code; runs in Node
   grasp.ts        one/two-hand choice, grasp points on the surface
   carry.ts        body facing, palms, the object's motion, hand-to-grasp gaps
   armIk.ts        arm joints, two-bone IK, wrist limits, blending, contact checks
+  feet.ts         planted feet on the floor: pelvis lowering, leg IK
+  body.ts         squat and lean, both hands holding, clearance; runs it all
+  vec.ts          small vector, quaternion and smoothing helpers
   euler.ts        Euler angles <-> quaternions, all six axis orders
   objectUnits.ts  object unit and up-axis guess
 src/ui/       Preact panels, three.js viewport, canvas timeline, mesh loading
 test/         golden joint positions from the original CMU ASF/AMC files,
               BVH round trip, analysis, detection, clean-up, editing, surface,
-              grasp, object-motion and arm IK checks (the plan's test objects:
-              10 cm cube, bottle, 40×30×30 box, 60 cm vase, 70×5×40 tray, ball);
+              grasp, object-motion, arm IK, feet and body checks (the plan's
+              test objects: 10 cm cube, bottle, 40×30×30 box, 60 cm vase,
+              70×5×40 tray, ball);
               fixtures/meshes has a test box per format
 scripts/make-test-meshes.mjs   regenerates those test boxes
 scripts/asfamc2bvh.py          converts CMU (Acclaim ASF/AMC) motions to BVH

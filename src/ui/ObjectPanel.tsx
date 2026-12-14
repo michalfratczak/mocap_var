@@ -2,6 +2,8 @@ import type { ComponentChild } from "preact";
 import type { Hand } from "../core/analysis";
 import type { Interval } from "../core/annotations";
 import { ARM_IK, type Extreme, type HandReport } from "../core/armIk";
+import { BODY, type BodyPart, type BodyReport } from "../core/body";
+import { FEET } from "../core/feet";
 import type { HandGap } from "../core/carry";
 import type { Grasp, GraspMode, GraspPlan } from "../core/grasp";
 import type { Vec3 } from "../core/math";
@@ -25,6 +27,13 @@ interface Props {
   gaps: HandGap[];
   /** Arm IK results per hand, or null when the hands are not moved. */
   arms: HandReport[] | null;
+  /** What fitting the body did, or null when it is off. */
+  body: BodyReport | null;
+  /** Contact stretches added so both hands hold together. */
+  added: Record<Hand, Interval[]> | null;
+  /** How deep the legs or torso go into the object, and how far it was moved forward to clear them. */
+  bodyInside: (Extreme & { part: BodyPart | null }) | null;
+  moved: Extreme | null;
   hold: Interval | null;
   holder: Hand | null;
   frameTime: number;
@@ -155,7 +164,24 @@ export function ObjectPanel(p: Props) {
                 <input type="checkbox" checked={obj.settings.moveArms} onChange={(e) => p.onSettings({ moveArms: e.currentTarget.checked })} />
                 Move the hands onto the grasp points
               </label>
-              {p.arms ? <ArmResults arms={p.arms} t={t} onSeek={p.onSeek} /> : (
+              {obj.settings.moveArms && (
+                <div class="sub-options">
+                  <label class="check">
+                    <input type="checkbox" checked={obj.settings.fitBody} onChange={(e) => p.onSettings({ fitBody: e.currentTarget.checked })} />
+                    Squat and bend so the hands reach
+                  </label>
+                  {plan.hands === 2 && (
+                    <label class="check">
+                      <input type="checkbox" checked={obj.settings.bothHands} onChange={(e) => p.onSettings({ bothHands: e.currentTarget.checked })} />
+                      Both hands hold the whole time
+                    </label>
+                  )}
+                </div>
+              )}
+              {p.arms ? (
+                <ArmResults arms={p.arms} body={p.body} added={p.added} bodyInside={p.bodyInside} moved={p.moved}
+                  fitting={obj.settings.fitBody} t={t} onSeek={p.onSeek} />
+              ) : (
                 <>
                   <ul class="grasps">
                     {p.gaps.map((g) => (
@@ -182,10 +208,10 @@ export function ObjectPanel(p: Props) {
                   </p>
                 </>
               )}
-              {lateJoin && otherGap && (
+              {lateJoin && otherGap && !(p.arms && obj.settings.bothHands) && (
                 <p class="note warn">
                   The {other} hand {otherGap.startFrame < 0 ? "never holds" : `only holds from ${t(otherGap.startFrame)} s`}, after
-                  the pickup at {t(p.hold.start)} s. Milestone 5 makes it reach for the object together with the {p.holder} hand.
+                  the pickup at {t(p.hold.start)} s. With "Both hands hold the whole time" it reaches for the object together with the {p.holder} hand.
                 </p>
               )}
             </>
@@ -197,8 +223,19 @@ export function ObjectPanel(p: Props) {
   );
 }
 
-/** What the arm IK achieved: each hand's state, and the checks against the targets. */
-function ArmResults({ arms, t, onSeek }: { arms: HandReport[]; t: (f: number) => string; onSeek: (f: number) => void }) {
+/** What the arm IK and the body fit achieved: each hand's state, and the checks against the targets. */
+const BODY_PART_NAME: Record<BodyPart, string> = { leftLeg: "left leg", rightLeg: "right leg", torso: "torso" };
+
+function ArmResults({ arms, body, added, bodyInside, moved, fitting, t, onSeek }: {
+  arms: HandReport[];
+  body: BodyReport | null;
+  added: Record<Hand, Interval[]> | null;
+  bodyInside: (Extreme & { part: BodyPart | null }) | null;
+  moved: Extreme | null;
+  fitting: boolean;
+  t: (f: number) => string;
+  onSeek: (f: number) => void;
+}) {
   const used = arms.filter((r) => r.status === "moved" && r.holdFrames > 0);
   const tol = ARM_IK.toleranceCm;
   const seek = (e: Extreme | null, text: string) =>
@@ -210,6 +247,7 @@ function ArmResults({ arms, t, onSeek }: { arms: HandReport[]; t: (f: number) =>
   const limitFrames = used.reduce((n, r) => n + r.limitFrames, 0);
   const out = used.filter((r) => r.outOfReach > 0);
   const passing = worst([...used.map((r) => ({ ...r.insideNear, hand: r.hand })), ...used.map((r) => ({ ...r.insideElsewhere, hand: r.hand }))]);
+  const kneeOver = body && body.knee.value > FEET.kneeMaxFlexDeg + 0.5 ? body.knee : null;
   const rows: { name: string; result: ComponentChild; target: string; ok: boolean }[] = [
     { name: "Palm to grasp point", result: seek(reach, reach ? `${fmt(reach.value)} cm` : "–"), target: `≤ ${tol} cm`, ok: !reach || reach.value <= tol },
     { name: "Sliding over it", result: seek(slip, slip ? `${fmt(slip.value)} cm` : "–"), target: `≤ ${tol} cm`, ok: !slip || slip.value <= tol },
@@ -219,11 +257,31 @@ function ArmResults({ arms, t, onSeek }: { arms: HandReport[]; t: (f: number) =>
       target: `≤ ${tol} cm`, ok: !inside || inside.value <= tol,
     },
     {
-      name: "Joint limits",
+      name: "Arm joint limits",
       result: limits ? seek(limits, `${LIMIT_NAME[limits.joint!]}, ${t(limitFrames)} s in all`) : "within",
       target: "within", ok: !limits,
     },
   ];
+  if (bodyInside) {
+    rows.push({
+      name: "Object in the legs or torso",
+      result: seek(bodyInside, bodyInside.value > 0.05 ? `${fmt(bodyInside.value)} cm (${BODY_PART_NAME[bodyInside.part!]})` : "none"),
+      target: `≤ ${tol} cm`, ok: bodyInside.value <= tol,
+    });
+  }
+  if (body) {
+    rows.push({
+      name: "Feet kept in place",
+      result: body.footMissFrames ? seek(body.footMiss, `${fmt(body.footMiss.value)} cm off`) : "yes",
+      target: `≤ ${FEET.toleranceCm} cm`, ok: body.footMiss.value <= FEET.toleranceCm,
+    });
+  }
+  const join = (hand: Hand) => {
+    const ivs = added?.[hand] ?? [];
+    if (!ivs.length) return null;
+    const total = ivs.reduce((n, iv) => n + iv.end - iv.start + 1, 0);
+    return <>; holds {t(total)} s more than captured, with the other hand</>;
+  };
   return (
     <>
       <ul class="grasps">
@@ -237,10 +295,23 @@ function ArmResults({ arms, t, onSeek }: { arms: HandReport[]; t: (f: number) =>
                 : r.holdFrames === 0 ? "never holds the object in the motion"
                 : r.outOfReach > 0 ? <>out of reach for {t(r.outOfReach)} s, {seek(r.shortBy, `up to ${fmt(r.shortBy.value)} cm short at ${t(r.shortBy.frame)} s`)}</>
                 : <>on its grasp point, moved {seek(r.moved, `up to ${fmt(r.moved.value)} cm`)}</>}
+              {r.status === "moved" && join(r.hand)}
             </span>
           </li>
         ))}
       </ul>
+      {body && (body.squat.frame >= 0 || body.lean.frame >= 0) && (
+        <p class="note">
+          Body: {body.squat.frame >= 0 && body.squat.value >= 0.5 ? <>squats {seek(body.squat, `up to ${fmt(body.squat.value)} cm deeper`)}</> : "squats no deeper"},
+          {" "}{body.lean.frame >= 0 && body.lean.value >= 0.5 ? <>bends {seek(body.lean, `up to ${body.lean.value.toFixed(0)}° further forward`)}</> : "bends no further"}
+          {kneeOver ? <>; knees bend up to {kneeOver.value.toFixed(0)}°, as captured</> : null}.
+        </p>
+      )}
+      {moved && moved.frame >= 0 && moved.value >= 0.5 && (
+        <p class="note">
+          The object is held {seek(moved, `up to ${fmt(moved.value)} cm further forward`)} than in the capture, to keep it out of the legs and torso.
+        </p>
+      )}
       {used.length > 0 && (
         <table class="checks">
           <thead><tr><th>While holding</th><th>Worst</th><th>Target</th></tr></thead>
@@ -257,17 +328,19 @@ function ArmResults({ arms, t, onSeek }: { arms: HandReport[]; t: (f: number) =>
       )}
       {out.length > 0 && (
         <p class="note warn">
-          Where its grasp point is beyond the arm's reach, the {out.map((r) => r.hand).join(" and ")} hand stops short
-          (dashed line in the view). Milestone 5 bends and lowers the body so it reaches.
+          Where its grasp point is beyond reach, the {out.map((r) => r.hand).join(" and ")} hand stops short (dashed line in the view).
+          {fitting
+            ? ` Squatting (knees up to ${FEET.kneeMaxFlexDeg}°) and bending forward (up to ${BODY.maxLeanDeg}° more) is not enough there: try a grasp point nearer the actor, or turn the object.`
+            : ` Tick "Squat and bend so the hands reach" to let the body help.`}
         </p>
       )}
       {passing && passing.value > tol && (
         <p class="note warn">
           Before or after it holds the object, the {passing.hand} hand's {PART_NAME[passing.part!]} {passing.part === "fingers" ? "go" : "goes"}
-          {" "}{seek(passing, `${fmt(passing.value)} cm into it at ${t(passing.frame)} s`)}. Milestone 5 steers the hands around the object.
+          {" "}{seek(passing, `${fmt(passing.value)} cm into it at ${t(passing.frame)} s`)}.
         </p>
       )}
-      <p class="note muted">The actor shows the moved arms; the ghost shows the captured motion.</p>
+      <p class="note muted">The actor shows the adapted motion; the ghost shows the captured one.</p>
     </>
   );
 }

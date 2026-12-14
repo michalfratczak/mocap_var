@@ -83,7 +83,7 @@ export function AnnotationPanel(p: Props) {
       {worstFloat && worstFloat.cm > 2 && (
         <p class="note warn">
           Planted feet float up to <strong>{worstFloat.cm.toFixed(1)} cm</strong> above where they normally rest
-          ({worstFloat.foot === "leftFoot" ? "left" : "right"} foot, {t(worstFloat.frame)} s). That is in the capture data; milestone 5 pins feet to the floor.
+          ({worstFloat.foot === "leftFoot" ? "left" : "right"} foot, {t(worstFloat.frame)} s). That is in the capture data; "Keep planted feet on the floor" under Clean-up fixes it.
         </p>
       )}
 
