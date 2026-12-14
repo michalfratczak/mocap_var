@@ -1,3 +1,5 @@
+![alt text](image.png)
+
 # Mocap variation
 
 A browser tool that takes a BVH motion of a person picking up and setting down
