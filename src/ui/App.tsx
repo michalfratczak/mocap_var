@@ -412,11 +412,18 @@ export function App() {
   const objectName = obj ? obj.placed.loaded.name : null;
   const exportObject = obj && shownTrack ? { placed: obj.placed, name: objectName!, track: shownTrack } : null;
   const exportName = () => fileBase(motion!.name) + (exportObject ? `_${fileBase(exportObject.name)}` : "");
-  const saveBvh = () => {
+  const saveBvh = async () => {
     if (!motion || !shownClip) return;
     const name = `${exportName()}.bvh`;
-    saveFile(name, bvhBlob(shownClip, motion.unit.toCm));
-    setNotice(`Saved ${name}`);
+    setBusy("Saving BVH…");
+    try {
+      await saveFile(name, bvhBlob(shownClip, motion.unit.toCm));
+      setNotice(`Saved ${name}`);
+    } catch (e) {
+      setError(`${name} was not saved: ${message(e)}`);
+    } finally {
+      setBusy(null);
+    }
   };
   const saveGlb = async () => {
     if (!motion || !shownClip || !a) return;
@@ -424,7 +431,12 @@ export function App() {
     try {
       const name = `${exportName()}.glb`;
       const { blob, texturesLost } = await glbBlob({ name: fileBase(motion.name), clip: shownClip, rig: a.rig, object: exportObject });
-      saveFile(name, blob);
+      try {
+        await saveFile(name, blob);
+      } catch (e) {
+        setError(`${name} was not saved: ${message(e)}`);
+        return;
+      }
       setNotice(`Saved ${name} (${(blob.size / 1e6).toFixed(1)} MB)` +
         (texturesLost ? `; ${texturesLost} texture${texturesLost > 1 ? "s" : ""} could not be read and ${texturesLost > 1 ? "were" : "was"} left out` : ""));
     } catch (e) {
@@ -583,7 +595,7 @@ export function App() {
               objectNote={obj && !exportObject ? "The object has no motion yet (no hand holds it), so the GLB holds only the actor." : null}
               changes={exportChanges}
               busy={!!busy}
-              onBvh={saveBvh}
+              onBvh={() => void saveBvh()}
               onGlb={() => void saveGlb()}
             />
           )}

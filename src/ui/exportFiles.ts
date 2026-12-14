@@ -1,7 +1,9 @@
 /**
  * Saving the result: the motion as BVH, the actor and object as GLB. Files
- * are made in the browser and saved through a download link; nothing is sent
- * anywhere.
+ * are made in the browser and saved through a download link, or, when the
+ * app runs as a Claude artifact (whose frame blocks download links), through
+ * the artifact's downloads capability, which asks the viewer first. Nothing
+ * is sent anywhere.
  */
 import * as THREE from "three";
 import { writeBvhIn, type BvhClip } from "../core/bvh";
@@ -17,7 +19,35 @@ export function fileBase(name: string): string {
   return base || "motion";
 }
 
-export function saveFile(name: string, blob: Blob) {
+interface ArtifactDownloads {
+  save(file: { filename: string; data: Blob }): Promise<unknown>;
+}
+let artifactDownloads: Promise<ArtifactDownloads | null> | undefined;
+/**
+ * The artifact's downloads capability, or null outside a Claude artifact. The
+ * artifact runtime may arrive after this module runs, so it is looked up when
+ * first needed; inside an artifact it resolves to null where this view cannot
+ * save files.
+ */
+function downloadsCapability(): Promise<ArtifactDownloads | null> | null {
+  if (artifactDownloads) return artifactDownloads;
+  const runtime = (globalThis as { claude?: { use?: (name: string) => Promise<unknown> } }).claude;
+  if (typeof runtime?.use !== "function") return null;
+  artifactDownloads = runtime.use("downloads").then((d) => (d as ArtifactDownloads | null) ?? null, () => null);
+  return artifactDownloads;
+}
+// Ask early, so the answer is in by the first save.
+queueMicrotask(() => void downloadsCapability());
+
+/** Save a file for the viewer. Throws if it could not be saved (refused, or not possible in this view). */
+export async function saveFile(name: string, blob: Blob): Promise<void> {
+  const capability = downloadsCapability();
+  if (capability) {
+    const downloads = await capability;
+    if (!downloads) throw new Error("this view of the page cannot save files");
+    await downloads.save({ filename: name, data: blob });
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
