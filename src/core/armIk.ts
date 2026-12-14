@@ -55,6 +55,13 @@ export const ARM_IK = {
    * speed and is back on the captured path soon after.
    */
   releasePower: 6,
+  /**
+   * Where a hand is still out of reach with the body squatting and bending as
+   * far as it goes, the collarbone turns up to this far, degrees, swinging the
+   * shoulder towards the target, and enough more for this much slack, cm.
+   */
+  collarMaxDeg: 25,
+  collarSlackCm: 1,
   elbowMaxFlexDeg: 150,
   /** The elbow never straightens beyond this (a locked straight arm has no stable solution). */
   elbowMinFlexDeg: 1,
@@ -93,6 +100,8 @@ export interface Arm {
   fingers: { joint: number; order: { order: AxisOrder; channels: number[] } }[];
   /** The palm centre with straight fingers, in the wrist joint's frame. */
   palmRest: Vec3;
+  /** The collarbone above the shoulder, which can swing it towards a target out of reach; `length` from it to the shoulder, cm. */
+  collar: { joint: number; order: { order: AxisOrder; channels: number[] }; length: number } | null;
 }
 
 /** A point below `from` in the rest pose, in `from`'s frame. Null if it is not below `from`. */
@@ -193,12 +202,19 @@ export function findArm(clip: BvhClip, rig: Rig, hand: Hand, opts = ARM_IK): Arm
     if (o) fingers.unshift({ joint: j, order: o });
   }
   const handRest = restFrom(clip, chain.wrist, { joint: handJoint, end: false }) ?? [0, 0, 0];
+  // A collarbone: the shoulder's parent, with rotations, carrying only this
+  // arm, some way from the shoulder (CMU lclavicle, Mixamo LeftShoulder).
+  const c = J[chain.shoulder].parent, collarOrder = c >= 0 ? rotationOrder(clip, c) : null;
+  const collarLength = len(J[chain.shoulder].offset);
+  const collar = c >= 0 && J[c].parent >= 0 && collarOrder && J[c].children.length === 1 && collarLength >= 5
+    ? { joint: c, order: collarOrder, length: collarLength } : null;
   return {
     hand, ...chain, handJoint, tip, thumb, along, palmNormal,
     hinge: hingeAxis(clip, chain.elbow, chain.wrist, opts),
     orders: { shoulder, elbow, wrist },
     fingers,
     palmRest: lerp3(handRest, tipRest, CARRY.palmAlong),
+    collar,
   };
 }
 
@@ -287,6 +303,8 @@ export interface ArmSetup {
   floorY: number;
   /** Move each hand this far (cm) out along its grasp's surface normal in each frame, to keep it out of the object. */
   push?: Partial<Record<Hand, Float64Array>>;
+  /** Turn each arm's collarbone this far (radians) in each frame, swinging the shoulder towards the hand's target. */
+  collar?: Partial<Record<Hand, Float64Array>>;
 }
 
 /** The largest value of something and the frame it happens in (-1: never measured). */
@@ -411,7 +429,7 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
     };
     return {
       hand, grasp, arm, handJoint, tip, ivs, weight, anchor, report, slipStart: null as Vec3 | null, slipIv: -1, prevSpin: 0,
-      push: setup.push?.[hand] ?? null, short: new Float64Array(n), pierce: new Float64Array(n),
+      push: setup.push?.[hand] ?? null, collar: setup.collar?.[hand] ?? null, short: new Float64Array(n), pierce: new Float64Array(n),
     };
   };
   const H = hands.map(setupHand);
@@ -452,10 +470,10 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
         continue;
       }
       const arm = h.arm;
-      const S = v3(inPose.pos, arm.shoulder), E = v3(inPose.pos, arm.elbow), W = v3(inPose.pos, arm.wrist);
+      let S = v3(inPose.pos, arm.shoulder), E = v3(inPose.pos, arm.elbow), W = v3(inPose.pos, arm.wrist);
       const parent = clip.joints[arm.shoulder].parent;
-      const RP: Q = parent >= 0 ? q4(inPose.rot, parent) : [0, 0, 0, 1];
-      const RS = q4(inPose.rot, arm.shoulder), RE = q4(inPose.rot, arm.elbow), RW = q4(inPose.rot, arm.wrist);
+      let RP: Q = parent >= 0 ? q4(inPose.rot, parent) : [0, 0, 0, 1];
+      let RS = q4(inPose.rot, arm.shoulder), RE = q4(inPose.rot, arm.elbow), RW = q4(inPose.rot, arm.wrist);
       const P0 = palmOf(inPose, h)!;
       // Where the palm sits on the hand as the fingers straighten.
       const palmLocal = lerp3(rot(qinv(RW), sub(P0, W)), arm.palmRest, w);
@@ -477,6 +495,22 @@ export function adaptArms(clip: BvhClip, rig: Rig, setup: ArmSetup, opts = ARM_I
       }
       // Out of the object along the grasp's normal.
       if (pushed > 0) Pd = add(Pd, mul(rot(qObj, h.grasp.normal), pushed));
+
+      // Where the arm is too short, the collarbone swings the shoulder towards
+      // the target (the whole arm turns with it).
+      const turn = h.collar?.[f] ?? 0;
+      if (turn > 0 && arm.collar) {
+        const C = v3(inPose.pos, arm.collar.joint);
+        const from = sub(S, C), to = sub(Pd, C), axis = cross(from, to);
+        if (len(axis) > 1e-9) {
+          const q = axisAngle(norm(axis), Math.min(turn, angle(from, to)));
+          const about = (p: Vec3) => add(C, rot(q, sub(p, C)));
+          const above = clip.joints[arm.collar.joint].parent;
+          writeRotation(data, clip, f, arm.collar.joint, arm.collar.order, qmul(qinv(q4(inPose.rot, above)), qmul(q, RP)));
+          S = about(S); E = about(E); W = about(W);
+          RP = qmul(q, RP); RS = qmul(q, RS); RE = qmul(q, RE); RW = qmul(q, RW);
+        }
+      }
 
       const n = rot(RS, arm.hinge);
       const origBend = arm.palmNormal ? angle(sub(W, E), rot(RW, arm.along)) : 0;

@@ -344,6 +344,8 @@ export interface AdaptResult {
   push: Record<Hand, Float64Array>;
   /** The deepest a leg or the torso (the skeleton's bones) goes into the object, after moving it. */
   bodyInside: Extreme & { part: BodyPart | null };
+  /** How far a collarbone turns to reach further, degrees, at most, and when. */
+  collar: Extreme;
 }
 
 export interface BodyInside {
@@ -448,7 +450,7 @@ export function adaptBody(clip: BvhClip, rig: Rig, setup: AdaptSetup): AdaptResu
   }
 
   // The arms; where a hand is still short, ask that much more of the body.
-  const armSetup = { ...setup, track };
+  const armSetup: ArmSetup = { ...setup, track };
   let base = fit?.clip ?? clip;
   let arms = adaptArms(base, rig, armSetup, ARM_IK, fitPoses);
   if (fit) {
@@ -465,6 +467,35 @@ export function adaptBody(clip: BvhClip, rig: Rig, setup: AdaptSetup): AdaptResu
       arms = adaptArms(base, rig, armSetup, ARM_IK, fitPoses);
       inside = insideOf(fit, track);
     }
+  }
+
+  // Still short with the body as low and bent as it goes: the collarbone
+  // swings the shoulder towards the target, eased like the squat.
+  const collar: Record<Hand, Float64Array> = { left: new Float64Array(n), right: new Float64Array(n) };
+  const collarTurn: Extreme = { value: 0, frame: -1 };
+  const collarRamp = Math.max(1, Math.round(BODY.rampSeconds / clip.frameTime));
+  for (let pass = 0; pass < 2; pass++) {
+    let any = false;
+    for (const h of ["left", "right"] as Hand[]) {
+      const arm = findArm(base, rig, h);
+      if (!arm?.collar) continue;
+      const need = new Float64Array(n);
+      for (let f = 0; f < n; f++) {
+        if (arms.short[h][f] <= tol) continue;
+        need[f] = (arms.short[h][f] + ARM_IK.collarSlackCm) / arm.collar.length;
+        any = true;
+      }
+      if (!need.some((x) => x > 0)) continue;
+      const more = envelope(need, collarRamp);
+      for (let f = 0; f < n; f++) collar[h][f] = Math.min(ARM_IK.collarMaxDeg * RAD, collar[h][f] + more[f]);
+    }
+    if (!any) break;
+    armSetup.collar = collar;
+    arms = adaptArms(base, rig, armSetup, ARM_IK, fitPoses);
+  }
+  for (let f = 0; f < n; f++) {
+    const deg = Math.max(collar.left[f], collar.right[f]) / RAD;
+    if (deg > collarTurn.value) Object.assign(collarTurn, { value: deg, frame: f });
   }
 
   // Hands out of the object while reaching for it and letting go.
@@ -485,5 +516,5 @@ export function adaptBody(clip: BvhClip, rig: Rig, setup: AdaptSetup): AdaptResu
       arms = adaptArms(base, rig, { ...armSetup, push }, ARM_IK, fitPoses);
     }
   }
-  return { track, moved, fit, arms, push, bodyInside: inside.worst };
+  return { track, moved, fit, arms, push, bodyInside: inside.worst, collar: collarTurn };
 }

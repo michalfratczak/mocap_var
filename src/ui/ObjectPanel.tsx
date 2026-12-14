@@ -34,6 +34,8 @@ interface Props {
   /** How deep the legs or torso go into the object, and how far it was moved forward to clear them. */
   bodyInside: (Extreme & { part: BodyPart | null }) | null;
   moved: Extreme | null;
+  /** How far a collarbone turns to reach further. */
+  collar: Extreme | null;
   hold: Interval | null;
   holder: Hand | null;
   frameTime: number;
@@ -179,7 +181,7 @@ export function ObjectPanel(p: Props) {
                 </div>
               )}
               {p.arms ? (
-                <ArmResults arms={p.arms} body={p.body} added={p.added} bodyInside={p.bodyInside} moved={p.moved}
+                <ArmResults arms={p.arms} body={p.body} added={p.added} bodyInside={p.bodyInside} moved={p.moved} collar={p.collar}
                   fitting={obj.settings.fitBody} t={t} onSeek={p.onSeek} />
               ) : (
                 <>
@@ -226,12 +228,13 @@ export function ObjectPanel(p: Props) {
 /** What the arm IK and the body fit achieved: each hand's state, and the checks against the targets. */
 const BODY_PART_NAME: Record<BodyPart, string> = { leftLeg: "left leg", rightLeg: "right leg", torso: "torso" };
 
-function ArmResults({ arms, body, added, bodyInside, moved, fitting, t, onSeek }: {
+function ArmResults({ arms, body, added, bodyInside, moved, collar, fitting, t, onSeek }: {
   arms: HandReport[];
   body: BodyReport | null;
   added: Record<Hand, Interval[]> | null;
   bodyInside: (Extreme & { part: BodyPart | null }) | null;
   moved: Extreme | null;
+  collar: Extreme | null;
   fitting: boolean;
   t: (f: number) => string;
   onSeek: (f: number) => void;
@@ -304,7 +307,8 @@ function ArmResults({ arms, body, added, bodyInside, moved, fitting, t, onSeek }
         <p class="note">
           Body: {body.squat.frame >= 0 && body.squat.value >= 0.5 ? <>squats {seek(body.squat, `up to ${fmt(body.squat.value)} cm deeper`)}</> : "squats no deeper"},
           {" "}{body.lean.frame >= 0 && body.lean.value >= 0.5 ? <>bends {seek(body.lean, `up to ${body.lean.value.toFixed(0)}° further forward`)}</> : "bends no further"}
-          {kneeOver ? <>; knees bend up to {kneeOver.value.toFixed(0)}°, as captured</> : null}.
+          {kneeOver ? <>; knees bend up to {kneeOver.value.toFixed(0)}°, as captured</> : null}
+          {collar && collar.frame >= 0 && collar.value >= 0.5 ? <>; where that is not enough, a collarbone {seek(collar, `turns up to ${collar.value.toFixed(0)}°`)} to reach further</> : null}.
         </p>
       )}
       {moved && moved.frame >= 0 && moved.value >= 0.5 && (

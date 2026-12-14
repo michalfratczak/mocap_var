@@ -1,41 +1,17 @@
 /** Draws a skeleton pose: solid capsule-like bones, or thin "ghost" lines. */
 import * as THREE from "three";
+import { boneSegments, headBall, jointRadii, SIDE_COLORS } from "../core/actorShape";
 import type { BvhClip } from "../core/bvh";
 import type { PointRef, Rig, Side } from "../core/rig";
 import type { Pose } from "../core/skeleton";
 
-export const SIDE_COLORS: Record<Side, string> = {
-  left: "#2f6db5",
-  right: "#d9822b",
-  center: "#6b7280",
-};
-
-/** Bone radius in cm, by joint name. Order matters: first match wins. */
-const RADII: [RegExp, number][] = [
-  [/thumb/i, 1.4],
-  [/finger|index|middle|ring|pinky/i, 1.6],
-  [/hand|wrist/i, 2.2],
-  [/radius|forearm|lowerarm|elbow/i, 2.6],
-  [/humerus|upperarm|arm|shoulder/i, 3.2],
-  [/clavicle|collar/i, 2.6],
-  [/toe/i, 2.2],
-  [/foot|ankle/i, 2.8],
-  [/femur|thigh|upleg/i, 4.4],
-  [/tibia|shin|calf|leg|knee/i, 3.4],
-  [/hip/i, 3.6],
-  [/neck/i, 3.0],
-  [/back|spine|thorax|chest|torso|pelvis|root/i, 5.0],
-];
-
-function radiusFor(name: string): number {
-  for (const [re, r] of RADII) if (re.test(name)) return r;
-  return 2.5;
-}
+export { SIDE_COLORS };
 
 interface Segment {
   from: PointRef;
   to: PointRef;
   radius: number;
+  side: Side;
   mesh: THREE.Mesh | null;
 }
 
@@ -61,23 +37,7 @@ export class SkeletonView {
 
   constructor(clip: BvhClip, rig: Rig, style: "solid" | "ghost") {
     this.headJoint = rig.head;
-    // One segment per distinct bone: parent joint -> child joint, and joint -> End Site.
-    const seen = new Set<string>();
-    clip.joints.forEach((jt, j) => {
-      if (jt.parent >= 0) {
-        const key = `${jt.parent}:${jt.offset.map((v) => v.toFixed(4)).join(",")}`;
-        if (!seen.has(key) && Math.hypot(...jt.offset) > 1e-6) {
-          seen.add(key);
-          this.segments.push({
-            from: { joint: jt.parent, end: false }, to: { joint: j, end: false },
-            radius: radiusFor(clip.joints[jt.parent].name), mesh: null,
-          });
-        }
-      }
-      if (jt.endSite && j !== rig.head) {
-        this.segments.push({ from: { joint: j, end: false }, to: { joint: j, end: true }, radius: radiusFor(jt.name), mesh: null });
-      }
-    });
+    this.segments = boneSegments(clip, rig).map((s) => ({ ...s, mesh: null }));
 
     if (style === "ghost") {
       const geo = new THREE.BufferGeometry();
@@ -95,20 +55,16 @@ export class SkeletonView {
       mats[side] = new THREE.MeshStandardMaterial({ color: SIDE_COLORS[side], roughness: 0.55, metalness: 0 });
       this.materials.push(mats[side]);
     }
-    const jointRadius = new Array<number>(clip.joints.length).fill(0);
     for (const s of this.segments) {
-      const side = rig.side[s.to.end ? s.to.joint : s.from.joint];
-      s.mesh = new THREE.Mesh(UNIT_CYLINDER, mats[side]);
+      s.mesh = new THREE.Mesh(UNIT_CYLINDER, mats[s.side]);
       s.mesh.castShadow = true;
       this.group.add(s.mesh);
-      for (const j of [s.from.joint, s.to.end ? -1 : s.to.joint]) {
-        if (j >= 0) jointRadius[j] = Math.max(jointRadius[j], s.radius);
-      }
     }
+    const jointRadius = jointRadii(clip, this.segments);
     this.jointMeshes = jointRadius.map((r, j) => {
       if (r === 0) return null;
       const m = new THREE.Mesh(UNIT_SPHERE, mats[rig.side[j]]);
-      m.scale.setScalar(r * 1.05);
+      m.scale.setScalar(r);
       m.castShadow = true;
       this.group.add(m);
       return m;
@@ -149,9 +105,9 @@ export class SkeletonView {
     if (this.head) {
       read(pose, { joint: this.headJoint, end: false }, va);
       read(pose, { joint: this.headJoint, end: true }, vb);
-      const len = va.distanceTo(vb);
-      this.head.position.lerpVectors(va, vb, 0.55);
-      this.head.scale.setScalar(Math.min(12, Math.max(7, len * 0.6)));
+      const ball = headBall(va.distanceTo(vb));
+      this.head.position.lerpVectors(va, vb, ball.along);
+      this.head.scale.setScalar(ball.radius);
     }
   }
 

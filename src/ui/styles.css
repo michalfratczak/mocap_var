@@ -153,3 +153,6 @@ table.checks tr.ok .mark { color: #15803d; }
 table.checks tr.bad .mark { color: #b91c1c; }
 table.checks tr.bad td:nth-child(2) { color: #b91c1c; }
 .sub-options { margin: 0 0 4px 22px; }
+
+.export-row { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; }
+.export-row button { flex: none; min-width: 124px; }

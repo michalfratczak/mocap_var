@@ -181,6 +181,15 @@ export function writeBvh(clip: BvhClip, digits = 6): string {
   return lines.join("\n") + "\n";
 }
 
+/**
+ * A motion held in cm, written as BVH in the units of the file it came from
+ * (`toCm`: how many cm one file unit is), with the same skeleton, joint
+ * names and channel order, so it opens wherever that file did.
+ */
+export function writeBvhIn(clip: BvhClip, toCm: number, digits = 6): string {
+  return writeBvh(toCm === 1 ? clip : scaleClip(clip, 1 / toCm), digits);
+}
+
 /** A copy of the clip with all lengths (offsets, end sites, position channels) multiplied by `factor`. */
 export function scaleClip(clip: BvhClip, factor: number): BvhClip {
   const joints = clip.joints.map((j) => ({

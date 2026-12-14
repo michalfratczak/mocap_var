@@ -4,15 +4,16 @@ A browser tool that takes a BVH motion of a person picking up and setting down
 an object, and adapts it to a new object mesh. Everything runs in the browser;
 uploaded files never leave the machine.
 
-**Status: milestone 5 of 6.** Viewer, playback, BVH core, mesh upload
+**Status: all six milestones done.** Viewer, playback, BVH core, mesh upload
 (milestone 1); phase and contact detection, editable timeline tracks with undo,
 jitter clean-up (milestone 2); grasp points on the object's surface, automatic
 one- or two-hand grasps, grasp editing, and the object moving with the hand
 (milestone 3); arm IK that puts the hands on their grasp points, with joint
 limits and contact checks (milestone 4); the whole body: planted feet held on
 the floor, squatting and bending forward so the hands reach, both hands holding
-together, and the object and hands kept out of the body (milestone 5).
-Exporting the result (BVH, GLB) is milestone 6.
+together, and the object and hands kept out of the body (milestone 5);
+export as BVH and GLB, checked by reading the files back, with the plan's test
+objects (milestone 6).
 
 ## Run
 
@@ -81,9 +82,11 @@ npm run build      # type-check, then static files in dist/
 - **Body:** with "Squat and bend so the hands reach" (on by default), where a
   grasp point is lower or further than the captured hand went, the actor
   squats deeper and bends forward, by the least of both, easing in before the
-  grab and out after the release. The feet stay where they are. The panel says
-  how much deeper and further, and checks the feet. A small object (the cube,
-  the bottle) changes nothing.
+  grab and out after the release. The feet stay where they are. Where the knees
+  and spine are at their limits and a hand is still short, the collarbone turns
+  (up to 25°) to bring the shoulder closer: in 69_70, lifting the 70×5×40 tray
+  off the floor. The panel says how much deeper and further, and checks the
+  feet. A small object (the cube, the bottle) changes nothing.
 - **Both hands:** with two-hand grasps, "Both hands hold the whole time" (on by
   default) makes the other hand hold for as long as the holding hand does: in
   69_70 the captured left hand holds only from 4.0 to 6.4 s, the right from 2.9
@@ -93,6 +96,15 @@ npm run build      # type-check, then static files in dist/
   the legs or torso (the panel says how much; in 69_70 the sample 30×20×20
   box about 12 cm), and a hand coming in or leaving is lifted along the grasp's normal
   where it would pass through the object.
+- **Export** saves the motion as the actor shows it (clean-up, feet, body and
+  hands), at its own frame rate:
+  - **BVH:** the actor only, in the units of the loaded file, with its
+    skeleton, joint names and channel order, so it opens wherever that file
+    did. BVH has no place for the object.
+  - **GLB:** the actor as the figure the view draws, skinned on the same
+    skeleton (one bone per BVH joint, plus End Sites), and the object with its
+    materials and colour textures, both animated. Metres, Y up. Opens in
+    Blender, game engines and web viewers.
 - Keys: Space play/pause, ←/→ one frame (Shift: 0.1 s), Home/End, Delete,
   Escape (clear selection), Ctrl+Z / Ctrl+Y.
 
@@ -140,14 +152,28 @@ npm run build      # type-check, then static files in dist/
   brings every holding shoulder within reach of its grasp point (with the
   elbow still slightly bent). It takes the cheapest (15 cm of squat weighs as
   much as 20° of bend), as deep as the knees allow; the result eases in
-  and out over about 0.6 s. The lean is spread over the spine joints below the arms. Where the
-  arm IK still falls short, the body is asked for that much more.
+  and out over about 0.6 s. The lean is spread over the spine joints below
+  the arms. Where the arm IK still falls short, the body is asked for that
+  much more.
+- **Collarbone:** where a hand is still short with the body at its limits, the
+  collarbone (the shoulder's parent joint, such as CMU `lclavicle`) turns the
+  shoulder towards the grasp point, by the shortfall plus 1 cm of slack, at
+  most 25°, eased like the squat. The whole arm turns with it before the arm
+  IK runs.
 - **Clearance:** the legs (hip to toes) and torso (root to head) are sampled
   every 3 cm and tested against the mesh. Where they are inside the object,
   the object's path is moved forward (in the body's facing) by as much as it
-  takes, plus 1 cm, easing in and out over about 0.6 s. Where a hand or forearm passes through
-  the object while reaching or letting go, it is moved out along the grasp's
-  normal (up to three passes), fading out as it closes on the grasp point.
+  takes, plus 1 cm, easing in and out over about 0.6 s. Where a hand or
+  forearm passes through the object while reaching or letting go, it is moved
+  out along the grasp's normal (up to three passes), fading out as it closes
+  on the grasp point.
+- **GLB file:** one node per BVH joint at its OFFSET (rest pose: every
+  rotation 0) and a `<joint>_end` node per End Site; the figure's parts are
+  bound rigidly to the joint that moves them; one animation, sampled at every
+  frame (LINEAR), with a rotation track per joint, a translation track for the
+  root, and the object's translation and rotation. Written by
+  `src/core/glb.ts` rather than three's exporter, so the tests can read back
+  exactly what the app saves.
 - **Body facing** (which way the object turns with the body) comes from the
   line between the hips, smoothed.
 
@@ -173,14 +199,20 @@ src/core/     no browser code; runs in Node
   feet.ts         planted feet on the floor: pelvis lowering, leg IK
   body.ts         squat and lean, both hands holding, clearance; runs it all
   vec.ts          small vector, quaternion and smoothing helpers
+  actorShape.ts   the actor's figure (bones, joint balls, head, side colours)
+  glb.ts          GLB writer (skinned figure, skeleton, object, animation) and reader
+  meshExport.ts   the loaded object's meshes and materials, for the GLB
   euler.ts        Euler angles <-> quaternions, all six axis orders
   objectUnits.ts  object unit and up-axis guess
-src/ui/       Preact panels, three.js viewport, canvas timeline, mesh loading
+src/ui/       Preact panels, three.js viewport, canvas timeline, mesh loading,
+              file export (texture encoding, downloads)
 test/         golden joint positions from the original CMU ASF/AMC files,
               BVH round trip, analysis, detection, clean-up, editing, surface,
-              grasp, object-motion, arm IK, feet and body checks (the plan's
-              test objects: 10 cm cube, bottle, 40×30×30 box, 60 cm vase,
-              70×5×40 tray, ball);
+              grasp, object-motion, arm IK, feet and body checks, and export:
+              BVH and GLB read back (also through three's GLTFLoader) and
+              compared with the motion, frame by frame and vertex by vertex
+              (the plan's test objects: 10 cm cube, 40×30×30 box, 60 cm vase,
+              70×5×40 tray, ball, plus a bottle; pipeline.ts runs them all);
               fixtures/meshes has a test box per format
 scripts/make-test-meshes.mjs   regenerates those test boxes
 scripts/asfamc2bvh.py          converts CMU (Acclaim ASF/AMC) motions to BVH

@@ -16,6 +16,8 @@ import { guessObjectUnits, guessUpAxis } from "../core/objectUnits";
 import { computeTrajectories, type Trajectories } from "../core/skeleton";
 import { AnnotationPanel } from "./AnnotationPanel";
 import { CleanupPanel, type CleanupState } from "./CleanupPanel";
+import { bvhBlob, fileBase, glbBlob, saveFile } from "./exportFiles";
+import { ExportPanel } from "./ExportPanel";
 import { loadObjectFiles, OBJECT_ACCEPT, sampleObject } from "./objectLoader";
 import { ObjectPanel, type ObjectState } from "./ObjectPanel";
 import { PlacedObject, type ObjectSettings } from "./placedObject";
@@ -398,6 +400,51 @@ export function App() {
     () => (clip && a && ann && tr ? footFloat(clip, a, ann.present, tr) : []),
     [clip, a, ann?.present, tr],
   );
+  // ---- export ----
+
+  const shownClip = adapted?.arms.clip ?? base;
+  const exportChanges = [
+    cleanup?.enabled.some((e) => e) ? "clean-up" : "",
+    ground ? "feet on the floor" : "",
+    adapted?.fit ? "body fitted" : "",
+    adapted ? "hands on the object" : "",
+  ].filter(Boolean);
+  const objectName = obj ? obj.placed.loaded.name : null;
+  const exportObject = obj && shownTrack ? { placed: obj.placed, name: objectName!, track: shownTrack } : null;
+  const exportName = () => fileBase(motion!.name) + (exportObject ? `_${fileBase(exportObject.name)}` : "");
+  const saveBvh = () => {
+    if (!motion || !shownClip) return;
+    const name = `${exportName()}.bvh`;
+    saveFile(name, bvhBlob(shownClip, motion.unit.toCm));
+    setNotice(`Saved ${name}`);
+  };
+  const saveGlb = async () => {
+    if (!motion || !shownClip || !a) return;
+    setBusy("Writing GLB…");
+    try {
+      const name = `${exportName()}.glb`;
+      const { blob, texturesLost } = await glbBlob({ name: fileBase(motion.name), clip: shownClip, rig: a.rig, object: exportObject });
+      saveFile(name, blob);
+      setNotice(`Saved ${name} (${(blob.size / 1e6).toFixed(1)} MB)` +
+        (texturesLost ? `; ${texturesLost} texture${texturesLost > 1 ? "s" : ""} could not be read and ${texturesLost > 1 ? "were" : "was"} left out` : ""));
+    } catch (e) {
+      setError(`Could not write the GLB: ${message(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Development: the files the buttons would save, for checking without a download.
+  useEffect(() => {
+    const w = window as unknown as { __mocap?: Record<string, unknown> };
+    if (!import.meta.env.DEV || !w.__mocap || !motion || !shownClip || !a) return;
+    w.__mocap.exports = {
+      name: exportName(),
+      bvh: () => bvhBlob(shownClip, motion.unit.toCm),
+      glb: async () => (await glbBlob({ name: fileBase(motion.name), clip: shownClip, rig: a.rig, object: exportObject })).blob,
+    };
+  });
+
   const cleanupMarks = useMemo(
     () => cleanup?.regions.map((r, i) => ({ start: r.start, end: r.end, enabled: cleanup.enabled[i] })) ?? [],
     [cleanup],
@@ -481,6 +528,7 @@ export function App() {
             body={adapted?.fit?.report ?? null}
             bodyInside={adapted?.bodyInside ?? null}
             moved={adapted?.moved ?? null}
+            collar={adapted?.collar ?? null}
             added={sync?.added ?? null}
             hold={track?.hold ?? null}
             holder={track?.holder ?? null}
@@ -522,6 +570,21 @@ export function App() {
               onToggle={toggleCleanup}
               onThreshold={(deg) => changeCleanup((c, original) => makeCleanup(original, deg, c))}
               onSeek={(f) => player.seek(f)}
+            />
+          )}
+
+          {motion && shownClip && (
+            <ExportPanel
+              motionName={motion.name}
+              unitLabel={motion.unit.label}
+              frameCount={shownClip.frameCount}
+              frameTime={shownClip.frameTime}
+              objectName={exportObject ? objectName : null}
+              objectNote={obj && !exportObject ? "The object has no motion yet (no hand holds it), so the GLB holds only the actor." : null}
+              changes={exportChanges}
+              busy={!!busy}
+              onBvh={saveBvh}
+              onGlb={() => void saveGlb()}
             />
           )}
 
